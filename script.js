@@ -76,9 +76,9 @@ function renderColumns(n, values = null) {
     input.value = values ? values[i] ?? '' : old[i] ?? '';
     input.setAttribute('aria-describedby', `${id}-hint`);
     input.addEventListener('input', (e) => {
+      markStale();
       if (e.isComposing) return;
       tidyColumn(input);
-      markStale();
     });
     input.addEventListener('compositionend', () => tidyColumn(input));
     const label = el('label', { htmlFor: id, text: t('col.title', { n: i + 1 }) });
@@ -253,7 +253,18 @@ function readKeep() {
   return n >= 1 && n <= MAX_KEEP ? n : NaN;
 }
 
+let pendingRun;
+
+function cancelPendingRun() {
+  if (pendingRun == null) return;
+  clearTimeout(pendingRun);
+  pendingRun = null;
+  $('#runBtn').disabled = false;
+  setStatus($('#status'), '');
+}
+
 function clearResults() {
+  cancelPendingRun();
   state.result = null;
   state.dict = [];
   state.rows = [];
@@ -265,6 +276,7 @@ function clearResults() {
 
 // 列の入力を変えたら、表示中の結果は前の入力のもの。消さずに、もう一度作るよう注記する
 function markStale() {
+  cancelPendingRun();
   if (!state.result) return;
   const note = $('#staleNote');
   note.textContent = t('gen.stale');
@@ -272,6 +284,7 @@ function markStale() {
 }
 
 function run() {
+  cancelPendingRun();
   const status = $('#status');
   const inputs = columnInputs();
   if (!inputs.length) return setStatus(status, t('gen.noLength'), true);
@@ -283,7 +296,8 @@ function run() {
   setStatus(status, t('gen.running'));
   $('#runBtn').disabled = true;
   // 「計算中」を画面に出してから計算する（鍵長20・5万件で2秒ほど）
-  setTimeout(() => {
+  pendingRun = setTimeout(() => {
+    pendingRun = null;
     try {
       const total = countCombinations(cols);
       const top = topCombinations(cols, keep);
@@ -397,6 +411,16 @@ function readInt(sel, min, max) {
   return n >= min && n <= max ? n : NaN;
 }
 
+// 暗号文に依存する結果と試し解きだけを取り消し、手で調整した列は残す。
+function clearCipherResults() {
+  setStatus($('#cipherStatus'), '');
+  setStatus($('#estimateResult'), '');
+  if (!state.cipher) return;
+  state.cipher = null;
+  renderCipher();
+  renderResults();
+}
+
 function estimateKeyLength() {
   const out = $('#estimateResult');
   const letters = cipherLetters($('#cipherText').value);
@@ -404,8 +428,11 @@ function estimateKeyLength() {
   const { candidates, curve, periodFound } = keyLengthCandidates(letters.slice(0, MAX_CIPHER_LETTERS));
   const ic = Object.fromEntries(curve.map((p) => [p.k, p.ic]));
   const list = candidates.slice(0, 3).map((k) => t('cipher.estimateItem', { k, ic: ic[k].toFixed(3) })).join(t('cipher.estimateJoin'));
+  if (candidates.length && $('#cipherKeyLength').value !== String(candidates[0])) {
+    clearCipherResults();
+    $('#cipherKeyLength').value = String(candidates[0]);
+  }
   setStatus(out, t(periodFound ? 'cipher.estimate' : 'cipher.estimateNone', { list }));
-  if (candidates.length) $('#cipherKeyLength').value = String(candidates[0]);
 }
 
 function computeCipher() {
@@ -432,6 +459,7 @@ function analyzeCipher() {
   if (Number.isNaN(k)) return setStatus(status, t('cipher.perColumnInvalid'), true);
   if (letters.length < L) return setStatus(status, t('cipher.tooShort', { n: letters.length, len: L }), true);
   const ranks = rankColumns(letters, L);
+  clearResults();
   state.cipher = { letters, L, ranks, ranking: [] };
   computeCipher();
   // 列ごとの上位 k 文字を列の欄へ入れ、組み合わせを作る
@@ -571,6 +599,7 @@ function bindEvents() {
     if (!cols) return setStatus($('#status'), t('gen.patternInvalid', { max: MAX_KEY_LENGTH }), true);
     sel.value = String(cols.length);
     renderColumns(cols.length, cols);
+    markStale();
     setStatus($('#status'), t('gen.patternApplied', { n: cols.length }));
   });
   $('#pattern').addEventListener('keydown', (e) => {
@@ -579,6 +608,7 @@ function bindEvents() {
       $('#applyPatternBtn').click();
     }
   });
+  $('#keep').addEventListener('input', markStale);
   $('#formGen').addEventListener('submit', (e) => {
     e.preventDefault();
     if (!$('#runBtn').disabled) run();
@@ -597,6 +627,7 @@ function bindEvents() {
     state.shown += PAGE;
     renderResults();
   });
+  $('#formCipher').addEventListener('input', clearCipherResults);
   $('#formCipher').addEventListener('submit', (e) => {
     e.preventDefault();
     analyzeCipher();
@@ -604,11 +635,7 @@ function bindEvents() {
   $('#estimateBtn').addEventListener('click', estimateKeyLength);
   $('#clearCipherBtn').addEventListener('click', () => {
     $('#cipherText').value = '';
-    setStatus($('#cipherStatus'), '');
-    setStatus($('#estimateResult'), '');
-    state.cipher = null;
-    renderCipher();
-    renderResults();
+    clearCipherResults();
   });
   $('#exportCipherCsvBtn').addEventListener('click', () => exportCipher('csv'));
   $('#exportCipherJsonBtn').addEventListener('click', () => exportCipher('json'));
