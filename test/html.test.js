@@ -1,10 +1,38 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 
 const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const SCRIPTS = ['script.js', 'js/tabs.js', 'js/theme.js', 'js/theme-init.js', 'js/file-check.js', 'js/params.js'];
+
+test('暗号文変更時は試し解きを外し、列の編集とクリアは待機中の計算を中止する', () => {
+  const source = read('script.js');
+  const fn = name => source.match(new RegExp('^function ' + name + '\\([\\s\\S]*?^}', 'm'))[0];
+  const state = { cipher: { L: 3 }, result: { cols: ['C', 'A', 'T'] } };
+  const nodes = {};
+  const canceled = [];
+  let trial;
+  const scope = vm.createContext({
+    state, $: id => nodes[id] ??= {}, pendingRun: 1, clearTimeout: id => canceled.push(id),
+    t: k => k, setStatus() {}, renderCipher() {}, renderResults() { trial = scope.trialActive(); }
+  });
+  const funcs = ['trialActive', 'clearCipherResults', 'cancelPendingRun', 'markStale', 'clearResults'];
+  vm.runInContext(funcs.map(fn).join('\n'), scope);
+  assert.equal(scope.trialActive(), true);
+  scope.clearCipherResults();
+  assert.equal(trial, false);
+  assert.ok(state.result);
+  scope.markStale();
+  assert.equal(nodes['#staleNote'].hidden, false);
+  assert.equal(nodes['#runBtn'].disabled, false);
+  scope.pendingRun = 2;
+  scope.clearResults();
+  assert.deepEqual(canceled, [1, 2]);
+  assert.equal(state.result, null);
+  assert.equal(nodes['#staleNote'].hidden, true);
+});
 
 test('CSP: インラインのスクリプト・スタイルを許さず、外部への送信先を持たない', () => {
   const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
